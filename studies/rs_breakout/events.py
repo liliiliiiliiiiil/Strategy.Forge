@@ -1,0 +1,201 @@
+"""후보 목록 → 자동매수 체결 재현 → 이벤트별 변수·성과 기록.
+
+체결 규칙 (사전 고정, config.yaml events.*):
+  - 트리거 = 후보 등록일(D)의 52주 종가 고가
+  - D+1 ~ D+order_valid_days 안에서 당일 고가 >= 트리거인 첫날 체결
+    시가 > 트리거(갭 상승)면 시가, 아니면 트리거 가격에 체결. 거래정지일(고가 NaN)은 체결 없음
+  - 같은 날 여러 등록 건이 체결되면 가장 최근 등록 건을 쓴다
+  - 직전 '이벤트' 체결 이후 dedup_days 거래일 안의 재체결은 새 이벤트로 세지 않는다
+
+기록 변수는 모두 체결 전일(j-1)까지의 데이터로 계산한다. 예외는 체결일 정보 자체인
+갭 여부·갭 크기·체결일 종가 위치이며, 보고서에 '사후 분류'로 표시한다.
+
+출력: output/rs_breakout/events_{kr,us}.csv, output/rs_breakout/candidates_{kr,us}.parquet
+"""
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from common import krx, us
+from common.config import load_yaml, paths
+from common.rs import rs_percentile
+from studies.rs_breakout import scanner as sc
+
+HERE = Path(__file__).resolve().parent
+
+
+def cfg() -> dict:
+    return load_yaml(HERE / "config.yaml")
+
+
+def out_dir() -> Path:
+    d = paths()["output_dir"] / "rs_breakout"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+# ── 공통 엔진 ───────────────────────────────────────────────
+def simulate(P: dict, cand: pd.DataFrame, trigger: pd.DataFrame, ratio: pd.DataFrame,
+             rs: pd.DataFrame, rs_line: pd.DataFrame, regime_up: pd.DataFrame,
+             ev: dict, start) -> pd.DataFrame:
+    """P: open/high/low/close 패널. rs_line: 종목별 RS 라인. regime_up: 종목별(소속 지수) 전일 기준
+    200일선 위 여부. 모든 패널은 같은 index·columns."""
+    dates = P["close"].index
+    n_valid, dd = ev["order_valid_days"], ev["dedup_days"]
+    H, X, F = ev["horizons"], ev["excursion_days"], ev["fail_days"]
+    lead, rows_rsl = ev["rs_line_lead_days"], ev["rs_line_high_rows"]
+    start_i = dates.searchsorted(pd.Timestamp(start))
+
+    # RS 라인 52주 신고가: 그날 값이 최근 rows_rsl행(그날 포함) 최고치 이상. 행이 모자라면 판정 안 함
+    rsl_high = rs_line.rolling(rows_rsl, min_periods=rows_rsl).max()
+    rsl_new = (rs_line >= rsl_high) & rsl_high.notna()
+    rsl_ok = rsl_high.notna()
+
+    out = []
+    cand = cand.loc[:, cand.iloc[start_i:].any()]
+    for code in cand.columns:
+        o, h, l, c = (P[k][code].to_numpy(float) for k in ("open", "high", "low", "close"))
+        trg = trigger[code].to_numpy(float)
+        reg_idx = np.flatnonzero(cand[code].to_numpy(bool))
+        reg_idx = reg_idx[reg_idx >= start_i]
+        fills = {}
+        for i in reg_idx:
+            lo, hi = i + 1, min(i + n_valid, len(dates) - 1)
+            if lo > hi:
+                continue
+            hit = np.flatnonzero(h[lo:hi + 1] >= trg[i])
+            if hit.size == 0:
+                continue
+            j = lo + hit[0]
+            fills[j] = i        # reg_idx가 오름차순이라 같은 j면 가장 최근 등록 건이 남는다
+        last = -10 ** 9
+        for j in sorted(fills):
+            if j - last <= dd:
+                continue
+            last = j
+            i = fills[j]
+            T = trg[i]
+            gap = o[j] > T
+            px = o[j] if gap else T
+            rec = {"code": code, "reg_date": dates[i], "fill_date": dates[j], "trigger": T,
+                   "fill_price": px, "reg_ratio": ratio[code].iat[i],
+                   "rs": rs[code].iat[j - 1], "gap": bool(gap),
+                   "gap_pct": (o[j] / T - 1) if gap else 0.0,
+                   "close_above_trigger": bool(c[j] >= T),
+                   "regime_up": regime_up[code].iat[j - 1]}
+            w0, w1 = max(j - lead, 0), j - 1
+            win_new = rsl_new[code].iloc[w0:w1 + 1]
+            rec["rsl_lead"] = bool(win_new.any()) if rsl_ok[code].iloc[w0:w1 + 1].any() else np.nan
+            rec["rsl_lead_date"] = win_new.index[win_new.to_numpy(bool)][-1] if win_new.any() else pd.NaT
+            for hz in H:
+                k = j + hz
+                rec[f"r{hz}"] = c[k] / px - 1 if k < len(dates) and np.isfinite(c[k]) else np.nan
+            k = j + X
+            if k < len(dates) and np.isfinite(c[k]):
+                rec["mfe"] = np.nanmax(h[j + 1:k + 1]) / px - 1
+                rec["mae"] = np.nanmin(l[j + 1:k + 1]) / px - 1
+            else:
+                rec["mfe"] = rec["mae"] = np.nan
+            k = j + F
+            if k < len(dates) and np.isfinite(c[k]):
+                rec["fail"] = bool(np.nanmin(c[j:k + 1]) <= T * (1 - ev["fail_pct"]))
+            else:
+                rec["fail"] = np.nan
+            # 앞으로의 창이 모자란 사유: 데이터 끝 vs 상장폐지(종가 소멸)
+            k = j + max(H)
+            rec["truncated"] = ("" if k < len(dates) and np.isfinite(c[k])
+                                else "data_end" if k >= len(dates) else "delisted")
+            out.append(rec)
+    return pd.DataFrame(out).sort_values(["fill_date", "code"]).reset_index(drop=True)
+
+
+def _regime(idx_close: pd.Series, n: int) -> pd.Series:
+    """전일 기준 지수 > n일선. 체결일 j에서 j-1 값을 읽으므로 여기서는 당일 값으로 둔다."""
+    ma = idx_close.rolling(n, min_periods=n).mean()
+    return (idx_close > ma).where(ma.notna())
+
+
+# ── 국장 ────────────────────────────────────────────────────
+def build_kr(c: dict) -> pd.DataFrame:
+    s, ev = c["scanner"], c["events"]
+    P = krx.panels(end=ev["kr_end"])
+    names = krx.names()
+    codes = sc.non_etf_codes(P["close"].columns, names)
+    P = {k: v[codes] for k, v in P.items()}
+    dates = P["close"].index
+    market = krx.market_panel(dates, codes)
+
+    uni = sc.kr_universe_new(P, market, s)
+    met = sc.kr_metrics(P["close"], s)
+    cand = sc.candidates(uni, met, s)
+
+    # RS: 그날 KOSPI·KOSDAQ 전 종목(ETF 제외) 대비 백분위 (252거래일 미만은 NaN)
+    rs = rs_percentile(P["close"], market.isin(["KOSPI", "KOSDAQ"]))
+
+    idx = krx.index_close().reindex(dates)
+    # 종목의 소속 시장으로 RS 라인·국면에 쓸 지수를 고른다. 월말 스냅샷 전 신규상장 구간은
+    # 상장 시장을 뒤에서 채운다(상장 시장은 상장일에 이미 알려진 정보라 미래참조가 아니다)
+    mk = market.ffill().bfill()
+    kospi = pd.DataFrame(np.repeat(idx["KOSPI"].to_numpy()[:, None], len(codes), 1), dates, codes)
+    kosdaq = pd.DataFrame(np.repeat(idx["KOSDAQ"].to_numpy()[:, None], len(codes), 1), dates, codes)
+    idx_panel = kospi.where(mk == "KOSPI", kosdaq)
+    rs_line = P["close"] / idx_panel
+    reg = {m: _regime(idx[m], ev["regime_ma"]) for m in ("KOSPI", "KOSDAQ")}
+    regime_up = pd.DataFrame(np.repeat(reg["KOSPI"].to_numpy()[:, None], len(codes), 1), dates, codes)
+    regime_up = regime_up.where(mk == "KOSPI",
+                                pd.DataFrame(np.repeat(reg["KOSDAQ"].to_numpy()[:, None], len(codes), 1),
+                                             dates, codes))
+
+    events = simulate(P, cand, met["high"], met["ratio"], rs, rs_line, regime_up, ev, ev["kr_start"])
+    events.insert(1, "name", events["code"].map(names))
+    events.insert(2, "market", [mk.at[d, k] for d, k in zip(events["fill_date"], events["code"])])
+    events.insert(3, "tv_rank", [uni.at[d, k] for d, k in zip(events["reg_date"], events["code"])])
+    n_cand = int(cand.loc[ev["kr_start"]:].sum().sum())
+    return events, n_cand
+
+
+# ── 미장 ────────────────────────────────────────────────────
+def build_us(c: dict) -> pd.DataFrame:
+    s, ev = c["scanner"], c["events"]
+    cons = us.current_constituents()
+    tick = sorted(set(cons["ticker"]))
+    prices = us.download(tick + [us.INDEX_TICKER], start=ev["us_download_start"])
+    prices = prices[prices["date"] <= pd.Timestamp(ev["us_end"])]
+    U = us.panels(prices)
+    dates = U["close"][us.INDEX_TICKER].dropna().index
+    U = {k: v.reindex(dates) for k, v in U.items()}
+    spx = U["close"][us.INDEX_TICKER]
+    tick = [t for t in tick if t in U["close"].columns]
+    P = {k: U[k][tick] for k in ("open", "high", "low", "close")}
+
+    uni = sc.us_universe(U["close_raw"], U["volume"], tick, s)
+    met = sc.us_metrics(P["close"], s)
+    cand = sc.candidates(uni.reindex(columns=tick), met, s)
+
+    rs = rs_percentile(P["close"], P["close"].notna())      # 그날 유니버스 대비
+    rs_line = P["close"].div(spx, axis=0)
+    reg = _regime(spx, ev["regime_ma"])
+    regime_up = pd.DataFrame(np.repeat(reg.to_numpy()[:, None], len(tick), 1), dates, tick)
+
+    events = simulate(P, cand, met["high"], met["ratio"], rs, rs_line, regime_up, ev, ev["us_start"])
+    events.insert(1, "name", events["code"])
+    events.insert(2, "market", "US")
+    events.insert(3, "tv_rank", [uni.at[d, k] for d, k in zip(events["reg_date"], events["code"])])
+    n_cand = int(cand.loc[ev["us_start"]:].sum().sum())
+    return events, n_cand
+
+
+def main():
+    c = cfg()
+    od = out_dir()
+    for label, fn in (("kr", build_kr), ("us", build_us)):
+        events, n_cand = fn(c)
+        events.to_csv(od / f"events_{label}.csv", index=False, encoding="utf-8-sig")
+        print(f"{label}: 후보 등록 {n_cand:,}건 → 이벤트 {len(events):,}건 "
+              f"({events['fill_date'].min():%Y-%m-%d} ~ {events['fill_date'].max():%Y-%m-%d}), "
+              f"RS 결측 {events['rs'].isna().sum()}건, 창 부족 {events['truncated'].value_counts().to_dict()}")
+
+
+if __name__ == "__main__":
+    main()
