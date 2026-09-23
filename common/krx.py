@@ -6,6 +6,7 @@
 패널: index=거래일, columns=종목코드
   open/high/low/close : 수정주가. 거래정지일의 시가·고가·저가는 NaN (엔진 규칙)
   value, mcap         : 비수정 거래대금·시가총액 (분할과 무관)
+  volume_raw          : 비수정 거래량 (당일 종목 간 거래량 순위용)
   halted              : 거래정지일 여부
 
 주의: 수정 배수는 마지막 날 실제 가격에 고정해 역산하므로 가격 '수준'은 최종일 기준이다.
@@ -21,7 +22,7 @@ from common import tfb
 from common.config import paths
 
 PRICE_COLS = ("open", "high", "low", "close")
-PANEL_COLS = PRICE_COLS + ("value", "mcap", "halted")
+PANEL_COLS = PRICE_COLS + ("value", "mcap", "volume_raw", "halted")
 
 
 def _cache_dir() -> Path:
@@ -45,6 +46,7 @@ def panels(start: str = "2006-01-01", end: str = "2100-01-01", refresh: bool = F
         raw = lk.daily(start, end, krx_dir=krx_dir())
         cols = {c: {} for c in PANEL_COLS}
         for code, adj in lk.adjusted_by_ticker(raw):
+            adj["volume_raw"] = adj["volume"] * adj["adj_factor"]
             for c in PANEL_COLS:
                 cols[c][code] = adj[c]
         out = {}

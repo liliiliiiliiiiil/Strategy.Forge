@@ -1,9 +1,9 @@
 # 데이터·산출물 (커밋 금지)
-data/
-output/
+/data/
+/output/
 
 # PC마다 다른 외부 경로, 비밀값
-config.yaml
+/config.yaml
 .env
 
 # 파이썬
