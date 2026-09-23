@@ -4,7 +4,8 @@
 
 | 연구 | 질문 | 보고서 |
 | --- | --- | --- |
-| `studies/rs_breakout` | 52주 신고가 돌파 순간의 RS 점수에 따라 이후 성과가 달라지는가 | [report.md](studies/rs_breakout/report.md) |
+| `studies/rs_breakout` | 52주 신고가 돌파 순간의 RS 점수에 따라 이후 성과가 달라지는가 (20일 고정 보유) | [report.md](studies/rs_breakout/report.md) |
+| `studies/rs_breakout` (2단계) | 청산 규칙(손절·20일선·최대 보유)을 넣으면 RS·진입 방식(A·B·C)에 따라 달라지는가 | [report_exit_rules.md](studies/rs_breakout/report_exit_rules.md) |
 
 ## 필요한 참고 폴더 (읽기 전용)
 
@@ -34,7 +35,10 @@ cp config.example.yaml config.yaml   # 그리고 경로 수정
 .venv/Scripts/python -m studies.rs_breakout.events     # 2) 후보 → 체결 이벤트 (국장·미장)
 .venv/Scripts/python -m studies.rs_breakout.analyze    # 3) 구간별 통계 + 히스토그램
 .venv/Scripts/python -m studies.rs_breakout.charts     # 4) 사례 차트
-.venv/Scripts/python -m pytest tests -q                # 미래참조 검사 (실데이터, 약 1분)
+.venv/Scripts/python -m studies.rs_breakout.exit_rules    # 5) 2단계: 청산 규칙 매매 (A·B·C, 비용 전/후)
+.venv/Scripts/python -m studies.rs_breakout.exit_analyze  # 6) 2단계 통계·판정
+.venv/Scripts/python -m studies.rs_breakout.charts --exit # 7) 2단계 사례 차트 12장
+.venv/Scripts/python -m pytest tests -q                # 미래참조 검사 (실데이터, 약 3분)
 ```
 
 미장 가격은 첫 실행 때 yfinance로 받아 `data/us/`에 캐시한다. 산출물은 `output/rs_breakout/`에 쌓이고, 보고서에 쓰는 표·그림만 `studies/rs_breakout/`에 커밋한다.

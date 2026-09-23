@@ -64,12 +64,22 @@ def _frames(label: str):
     return U, U["volume"], lambda mkt: U["close"][us.INDEX_TICKER]
 
 
-def draw(r: pd.Series, P: dict, vol: pd.DataFrame, index_for, ch: dict, path: Path, label: str):
+EXIT_STYLE = {"stop": ("X", "#e34948", "손절"), "trend": ("v", "#0b0b0b", "추세 이탈 청산"),
+              "b_rule": ("v", "#eda100", "B 체결일 규칙 청산"), "max_hold": ("s", "#52514e", "최대 보유 청산"),
+              "data_end": ("s", "#9a998f", "데이터 끝"), "delisted": ("s", "#9a998f", "상장폐지")}
+
+
+def draw(r: pd.Series, P: dict, vol: pd.DataFrame, index_for, ch: dict, path: Path, label: str,
+         exit_info: dict = None):
+    """exit_info (청산 규칙 단계만): {"date", "px", "reason", "stop", "title"}. 없으면 기존 차트 그대로."""
     code = r["code"]
     close = P["close"][code]
     dates = close.index
     j = dates.get_loc(r["fill_date"])
-    lo, hi = max(j - ch["before_days"], 0), min(j + ch["after_days"], len(dates) - 1)
+    after = ch["after_days"]
+    if exit_info:
+        after = max(after, dates.get_loc(exit_info["date"]) - j + 5)
+    lo, hi = max(j - ch["before_days"], 0), min(j + after, len(dates) - 1)
     full = pd.DataFrame({"Open": P["open"][code], "High": P["high"][code], "Low": P["low"][code],
                          "Close": close, "Volume": vol[code].fillna(0)})
     mas = {n: close.rolling(n, min_periods=n).mean() for n in MA_COLORS}
@@ -91,7 +101,11 @@ def draw(r: pd.Series, P: dict, vol: pd.DataFrame, index_for, ch: dict, path: Pa
     ap.append(mpf.make_addplot(marker(r["fill_date"], r["fill_price"] * 0.97), type="scatter",
                                marker="^", markersize=90, color=FILL_GAP if r["gap"] == 1.0 else FILL))
     k20 = j + 20
-    if k20 <= hi and dates[k20] in idx:
+    if exit_info:
+        mk_, col_, _ = EXIT_STYLE[exit_info["reason"]]
+        ap.append(mpf.make_addplot(marker(exit_info["date"], exit_info["px"]), type="scatter", marker=mk_,
+                                   markersize=90, color=col_))
+    elif k20 <= hi and dates[k20] in idx:
         ap.append(mpf.make_addplot(marker(dates[k20], close.iloc[k20]), type="scatter", marker="D",
                                    markersize=45, color=AFTER))
     rsl = rs_line.reindex(idx)
@@ -107,12 +121,15 @@ def draw(r: pd.Series, P: dict, vol: pd.DataFrame, index_for, ch: dict, path: Pa
                                    "axes.edgecolor": "#c9c8c2", "axes.labelcolor": INK2,
                                    "xtick.color": INK2, "ytick.color": INK2})
     name = r["name"] if label == "kr" else code
-    title = (f"{name} ({code})  체결 {r['fill_date']:%Y-%m-%d}  RS {r['rs']:.0f}  "
-             f"20일 {r['r20'] * 100:+.1f}%  [{r['kind']}]")
+    title = exit_info["title"] if exit_info else (
+        f"{name} ({code})  체결 {r['fill_date']:%Y-%m-%d}  RS {r['rs']:.0f}  "
+        f"20일 {r['r20'] * 100:+.1f}%  [{r['kind']}]")
     vlines = [d for d in (r["reg_date"],) if d in idx]
     fig, axes = mpf.plot(win, type="candle", style=style, addplot=ap, volume=True,
                          panel_ratios=(5, 1.3, 2), figsize=(11, 7.5), returnfig=True,
-                         hlines=dict(hlines=[r["trigger"]], colors=[INK2], linestyle="--", linewidths=0.9),
+                         hlines=dict(hlines=[r["trigger"]] + ([exit_info["stop"]] if exit_info else []),
+                                     colors=[INK2] + (["#e34948"] if exit_info else []),
+                                     linestyle="--", linewidths=0.9),
                          vlines=dict(vlines=vlines, colors=["#9a998f"], linewidths=0.8, linestyle=":")
                          if vlines else None,
                          datetime_format="%y-%m", xrotation=0, tight_layout=True, ylabel="")
@@ -123,6 +140,10 @@ def draw(r: pd.Series, P: dict, vol: pd.DataFrame, index_for, ch: dict, path: Pa
                 plt.Line2D([], [], marker="^", ls="", color=FILL, label="체결"),
                 plt.Line2D([], [], marker="^", ls="", color=FILL_GAP, label="갭 체결(시가)"),
                 plt.Line2D([], [], marker="D", ls="", color=AFTER, label="20거래일 뒤 종가")]
+    if exit_info:
+        handles = handles[:-1] + [plt.Line2D([], [], color="#e34948", ls="--", lw=0.9, label="손절가")]
+        mk_, col_, nm_ = EXIT_STYLE[exit_info["reason"]]
+        handles.append(plt.Line2D([], [], marker=mk_, ls="", color=col_, label=nm_))
     axes[0].legend(handles=handles, loc="upper left", fontsize=7.5, frameon=False, ncol=4)
     rs_ax = axes[4] if len(axes) > 4 else axes[-2]
     if pd.notna(r.get("rsl_lead_date")):
@@ -167,5 +188,48 @@ def main():
     print(f"전체 {len(lst)}장, 커밋 대상 {int(lst['committed'].sum())}장")
 
 
+def main_exit():
+    """청산 규칙 단계 사례: 국장 A·B·C × (RS≥90, RS<70) × 무작위 2장 = 12장, 전부 커밋."""
+    from studies.rs_breakout import exit_analyze as XA
+    c = cfg()
+    ch = c["charts"]
+    t = XA.load("kr", c)
+    t = t[t["cost"] == "after"]
+    P, vol, index_for = _frames("kr")
+    dest = HERE / "figures" / "exit_cases"
+    od = paths()["output_dir"] / "rs_breakout" / "exit_charts"
+    for d in (dest, od):
+        if d.exists():
+            shutil.rmtree(d)
+        d.mkdir(parents=True)
+    rng = np.random.default_rng(ch["seed"])
+    rows = []
+    names = {"stop": "손절", "trend": "추세 이탈", "b_rule": "B 규칙", "max_hold": "최대 보유",
+             "data_end": "데이터 끝", "delisted": "상장폐지"}
+    for mode in c["exit_rules"]["entries"]:
+        for b in ch["exit_bins"]:
+            g = t[(t["mode"] == mode) & (t["rs_bin"] == b)]
+            pick = g.iloc[np.sort(rng.choice(len(g), ch["exit_per_bin_random"], replace=False))]
+            for n, (_, r) in enumerate(pick.iterrows(), 1):
+                rr = r.copy()
+                rr["fill_date"], rr["fill_price"] = r["entry_date"], r["entry_px"]
+                rr["gap"] = 1.0 if str(r["gap"]) == "True" else 0.0
+                title = (f"[{mode}안] {r['name']} ({r['code']})  진입 {r['entry_date']:%Y-%m-%d}  RS {r['rs']:.0f}  "
+                         f"청산 {r['exit_date']:%Y-%m-%d} {names[r['reason']]}  수익률 {r['ret'] * 100:+.1f}%  "
+                         f"보유 {r['hold_days']}일")
+                info = {"date": r["exit_date"], "px": r["exit_px"], "reason": r["reason"],
+                        "stop": r["stop_px"], "title": title}
+                bn = str(b).replace(">=", "ge").replace("<", "lt")
+                fn = f"kr_{mode}_rs{bn}_random{n:02d}_{r['entry_date']:%Y%m%d}_{r['code']}.png"
+                draw(rr, P, vol, index_for, ch, od / fn, "kr", exit_info=info)
+                shutil.copy(od / fn, dest / fn)
+                rows.append({"mode": mode, "rs_bin": b, "code": r["code"], "name": r["name"],
+                             "entry_date": r["entry_date"].date(), "exit_date": r["exit_date"].date(),
+                             "reason": r["reason"], "ret": r["ret"], "rs": r["rs"], "file": fn})
+    pd.DataFrame(rows).to_csv(HERE / "results" / "exit_chart_cases.csv", index=False, encoding="utf-8-sig")
+    print(f"청산 규칙 차트 {len(rows)}장 → {dest}")
+
+
 if __name__ == "__main__":
-    main()
+    import sys
+    main_exit() if "--exit" in sys.argv else main()
