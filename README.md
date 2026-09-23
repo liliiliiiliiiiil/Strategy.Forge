@@ -1,2 +1,43 @@
 # Strategy.Forge
-Forge, backtest, and validate systematic trading strategies.
+
+매매 전략 검증 모음. 연구마다 `studies/<이름>/` 폴더를 하나씩 두고, 여러 연구가 같이 쓰는 코드는 `common/`에 둔다.
+
+| 연구 | 질문 | 보고서 |
+| --- | --- | --- |
+| `studies/rs_breakout` | 52주 신고가 돌파 순간의 RS 점수에 따라 이후 성과가 달라지는가 | [report.md](studies/rs_breakout/report.md) |
+
+## 필요한 참고 폴더 (읽기 전용)
+
+이 리포만으로는 돌지 않는다. 아래 두 폴더가 PC에 있어야 하고, 경로는 `config.yaml`에 적는다.
+
+| 폴더 | 쓰는 것 |
+| --- | --- |
+| **Stock-Scanner** (GitHub 리포) | `results/*.csv` — 실제로 발송된 후보 목록 (재현 검증용). 판정 로직은 이 리포에 옮겨 구현했고 import하지 않는다 |
+| **Trend Following Backtest** (로컬 폴더) | `krx_data/` — 2006~ 전 종목 일봉(상장폐지 포함). `engine/data/local_krx.py`(수정주가 복원), `engine/indicators.py`(RS 공식)를 `sys.path`에 추가해 그대로 import한다 |
+
+두 폴더의 파일은 수정하지 않는다. 엔진을 import할 때도 바이트코드(`__pycache__`)를 쓰지 않게 해 두었다.
+
+## 설치
+
+```bash
+python -m venv --system-site-packages .venv
+.venv/Scripts/python -m pip install -r requirements.txt
+cp config.example.yaml config.yaml   # 그리고 경로 수정
+```
+
+## 실행 (rs_breakout)
+
+모든 명령은 리포 루트에서 실행한다. 기준값은 `studies/rs_breakout/config.yaml`에 있다.
+
+```bash
+.venv/Scripts/python -m studies.rs_breakout.validate   # 1) 운영 스캐너 재현 검증
+.venv/Scripts/python -m studies.rs_breakout.events     # 2) 후보 → 체결 이벤트 (국장·미장)
+.venv/Scripts/python -m studies.rs_breakout.analyze    # 3) 구간별 통계 + 히스토그램
+.venv/Scripts/python -m studies.rs_breakout.charts     # 4) 사례 차트
+```
+
+미장 가격은 첫 실행 때 yfinance로 받아 `data/us/`에 캐시한다. 산출물은 `output/rs_breakout/`에 쌓이고, 보고서에 쓰는 표·그림만 `studies/rs_breakout/`에 커밋한다.
+
+## 커밋하지 않는 것
+
+`data/`, `output/`, `config.yaml`, `.env` (API 키). `.gitignore` 참조.

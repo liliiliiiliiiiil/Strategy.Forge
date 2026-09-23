@@ -1,0 +1,11 @@
+# 복사해서 config.yaml로 저장한 뒤 이 PC의 경로로 고친다. config.yaml은 커밋하지 않는다.
+paths:
+  # Stock-Scanner 리포 (읽기 전용 — results/ CSV와 판정 로직 참고)
+  stock_scanner: C:/Users/aweso/Documents/GitHub/Stock-Scanner
+  # 깡토 돌파매매 백테스트 엔진 루트 (읽기 전용 — engine/ 코드를 import)
+  tfb_root: C:/Users/aweso/Documents/claude/Trend Following Backtest
+  # KRX 일별 시세 (보통 tfb_root/krx_data)
+  krx_data: C:/Users/aweso/Documents/claude/Trend Following Backtest/krx_data
+  # 이 리포 안의 캐시·산출물 (gitignore 대상)
+  data_dir: data
+  output_dir: output
