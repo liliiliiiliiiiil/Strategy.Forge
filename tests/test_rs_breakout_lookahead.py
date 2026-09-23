@@ -48,3 +48,38 @@ def test_us_no_lookahead(cfg):
     c2["events"]["us_end"] = CUT
     cut, _ = E.build_us(c2)
     _compare(full, cut)
+
+
+# ── 청산 규칙 단계 ────────────────────────────────────────────
+# 데이터를 CUT에서 잘라 돌려도, CUT 전에 끝난 매매(데이터 끝 강제 청산 제외)는 진입·청산·사유·수익률이
+# 전체 데이터로 돌린 결과와 같아야 한다.
+from studies.rs_breakout import exit_rules as X  # noqa: E402
+
+EXIT_COLS = ["code", "entry_date", "exit_date", "reason", "hold_days", "ref_date", "gap"]
+
+
+def _exit_compare(label, cfg):
+    prep = E.prepare_kr if label == "kr" else E.prepare_us
+    key = "kr_end" if label == "kr" else "us_end"
+    D_full = prep(cfg)
+    c2 = copy.deepcopy(cfg)
+    c2["events"][key] = CUT
+    D_cut = prep(c2)
+    er, x = cfg["exit_rules"], cfg["execution"][label]
+    for mode in er["entries"]:
+        full = X.simulate(D_full, mode, x, er, X.ma_panel(D_full, er["trend_ma"]))
+        cut = X.simulate(D_cut, mode, x, er, X.ma_panel(D_cut, er["trend_ma"]))
+        f = full[full["exit_date"] < CUT].reset_index(drop=True)
+        k = cut[cut["exit_date"] < CUT].reset_index(drop=True)
+        assert len(f) == len(k) and len(f) > 100, (mode, len(f), len(k))
+        pd.testing.assert_frame_equal(f[EXIT_COLS], k[EXIT_COLS], check_dtype=False)
+        assert (f["ret"] - k["ret"]).abs().max() < 1e-6, mode
+        assert (f["entry_vs_trigger"] - k["entry_vs_trigger"]).abs().max() < 1e-6, mode
+
+
+def test_kr_exit_no_lookahead(cfg):
+    _exit_compare("kr", cfg)
+
+
+def test_us_exit_no_lookahead(cfg):
+    _exit_compare("us", cfg)

@@ -133,8 +133,8 @@ def _regime(idx_close: pd.Series, n: int) -> pd.Series:
     return (idx_close > ma).where(ma.notna())
 
 
-# ── 국장 ────────────────────────────────────────────────────
-def build_kr(c: dict) -> pd.DataFrame:
+# ── 준비: 후보·트리거·RS·RS 라인·국면 (exit_rules 단계와 공유) ──────────
+def prepare_kr(c: dict) -> dict:
     s, ev = c["scanner"], c["events"]
     P = krx.panels(end=ev["kr_end"])
     names = krx.names()
@@ -163,17 +163,15 @@ def build_kr(c: dict) -> pd.DataFrame:
     regime_up = regime_up.where(mk == "KOSPI",
                                 pd.DataFrame(np.repeat(reg["KOSDAQ"].to_numpy()[:, None], len(codes), 1),
                                              dates, codes))
+    halted = P["halted"].fillna(False).astype(bool)   # 상장 전·폐지 후 결측은 False (가격 NaN으로 따로 걸러짐)
+    return {"P": {k: P[k] for k in ("open", "high", "low", "close")}, "halted": halted,
+            "cand": cand, "trigger": met["high"], "ratio": met["ratio"], "rs": rs, "rs_line": rs_line,
+            "regime_up": regime_up, "uni": uni, "start": ev["kr_start"],
+            "name_of": lambda codes_: codes_.map(names),
+            "market_of": lambda d, k: mk.at[d, k]}
 
-    events = simulate(P, cand, met["high"], met["ratio"], rs, rs_line, regime_up, ev, ev["kr_start"])
-    events.insert(1, "name", events["code"].map(names))
-    events.insert(2, "market", [mk.at[d, k] for d, k in zip(events["fill_date"], events["code"])])
-    events.insert(3, "tv_rank", [uni.at[d, k] for d, k in zip(events["reg_date"], events["code"])])
-    n_cand = int(cand.loc[ev["kr_start"]:].sum().sum())
-    return events, n_cand
 
-
-# ── 미장 ────────────────────────────────────────────────────
-def build_us(c: dict) -> pd.DataFrame:
+def prepare_us(c: dict) -> dict:
     s, ev = c["scanner"], c["events"]
     cons = us.current_constituents()
     tick = sorted(set(cons["ticker"]))
@@ -194,13 +192,29 @@ def build_us(c: dict) -> pd.DataFrame:
     rs_line = P["close"].div(spx, axis=0)
     reg = _regime(spx, ev["regime_ma"])
     regime_up = pd.DataFrame(np.repeat(reg.to_numpy()[:, None], len(tick), 1), dates, tick)
+    # 미장은 거래정지 표시가 없다. 가격이 없는 날(상장 전·후)을 정지일처럼 건너뛴다
+    halted = P["high"].isna() & P["close"].notna()
+    return {"P": P, "halted": halted, "cand": cand, "trigger": met["high"], "ratio": met["ratio"],
+            "rs": rs, "rs_line": rs_line, "regime_up": regime_up, "uni": uni, "start": ev["us_start"],
+            "name_of": lambda codes_: codes_, "market_of": lambda d, k: "US"}
 
-    events = simulate(P, cand, met["high"], met["ratio"], rs, rs_line, regime_up, ev, ev["us_start"])
-    events.insert(1, "name", events["code"])
-    events.insert(2, "market", "US")
-    events.insert(3, "tv_rank", [uni.at[d, k] for d, k in zip(events["reg_date"], events["code"])])
-    n_cand = int(cand.loc[ev["us_start"]:].sum().sum())
+
+def _build(D: dict, ev: dict):
+    events = simulate(D["P"], D["cand"], D["trigger"], D["ratio"], D["rs"], D["rs_line"],
+                      D["regime_up"], ev, D["start"])
+    events.insert(1, "name", D["name_of"](events["code"]))
+    events.insert(2, "market", [D["market_of"](d, k) for d, k in zip(events["fill_date"], events["code"])])
+    events.insert(3, "tv_rank", [D["uni"].at[d, k] for d, k in zip(events["reg_date"], events["code"])])
+    n_cand = int(D["cand"].loc[D["start"]:].sum().sum())
     return events, n_cand
+
+
+def build_kr(c: dict):
+    return _build(prepare_kr(c), c["events"])
+
+
+def build_us(c: dict):
+    return _build(prepare_us(c), c["events"])
 
 
 def main():
