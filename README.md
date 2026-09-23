@@ -34,6 +34,7 @@ cp config.example.yaml config.yaml   # 그리고 경로 수정
 .venv/Scripts/python -m studies.rs_breakout.events     # 2) 후보 → 체결 이벤트 (국장·미장)
 .venv/Scripts/python -m studies.rs_breakout.analyze    # 3) 구간별 통계 + 히스토그램
 .venv/Scripts/python -m studies.rs_breakout.charts     # 4) 사례 차트
+.venv/Scripts/python -m pytest tests -q                # 미래참조 검사 (실데이터, 약 1분)
 ```
 
 미장 가격은 첫 실행 때 yfinance로 받아 `data/us/`에 캐시한다. 산출물은 `output/rs_breakout/`에 쌓이고, 보고서에 쓰는 표·그림만 `studies/rs_breakout/`에 커밋한다.
