@@ -157,6 +157,31 @@ def hist(e: pd.DataFrame, label: str, title: str):
     return shares
 
 
+def sensitivity(e: pd.DataFrame, label: str, c: dict, boot: Boot) -> list:
+    """돌파 매수 슬리피지만 바꿨을 때 RS 구간 결과 (민감도, 판정 아님). 왕복 비용은 기본값 고정."""
+    from studies.rs_breakout.events import apply_costs
+    a, x = c["analyze"], c["execution"][label]
+    lines = [f"### 민감도: 돌파 매수 슬리피지 (왕복 비용 {x['roundtrip_cost']:.2%} 고정, 판정 아님)", "",
+             "| 슬리피지 | " + " | ".join(f"{g} 20일 중앙값 / 승률" for g in a["rs_labels"])
+             + " | ≥90 − <80 중앙값 차이 [95% CI] | 승률 차이 |",
+             "| --- |" + " --- |" * (len(a["rs_labels"]) + 2)]
+    lo_mask = (e["rs"] < a["conclusion_low_max"]).to_numpy()
+    hi_mask = (e["rs_bin"] == a["conclusion_high"]).to_numpy()
+    for sl in c["execution"]["sensitivity_breakout_slippage"]:
+        n = apply_costs(e, sl, x["roundtrip_cost"], c["events"]["horizons"])
+        n["win"] = (n["r20"] > 0).where(n["r20"].notna()).astype(float)
+        cells = [f"{pct(n.loc[n['rs_bin'] == g, 'r20'].median())} / {rate(n.loc[n['rs_bin'] == g, 'win'].mean())}"
+                 for g in a["rs_labels"]]
+        r20, win = n["r20"].to_numpy(float), n["win"].to_numpy(float)
+        hi = {"median": boot.median(hi_mask, r20), "win": boot.mean(hi_mask, win), "mask": hi_mask}
+        lo = {"median": boot.median(lo_mask, r20), "win": boot.mean(lo_mask, win), "mask": lo_mask}
+        d = diff_line("", hi, lo, n, a)
+        mark = " (기본값)" if sl == x["breakout_slippage"] else ""
+        lines.append(f"| {sl:.1%}{mark} | " + " | ".join(cells)
+                     + f" | {pct(d['point'])} [{pct(d['ci'][0])}, {pct(d['ci'][1])}] | {d['win_point'] * 100:+.1f}%p |")
+    return lines + [""]
+
+
 def analyze_market(label: str, title: str, c: dict) -> str:
     a = c["analyze"]
     e = load(label, c)
@@ -189,7 +214,10 @@ def analyze_market(label: str, title: str, c: dict) -> str:
                    f"[{pct(d['ci'][0])}, {pct(d['ci'][1])}] | {d['win_point'] * 100:+.1f}%p "
                    f"[{d['win_ci'][0] * 100:+.1f}, {d['win_ci'][1] * 100:+.1f}] |")
     v = verdict(diffs[0], a["min_events"])
-    out += ["", f"**사전 고정 규칙에 따른 판정: {v}**", ""]
+    x = c["execution"][label]
+    out += ["", f"**사전 고정 규칙에 따른 판정: {v}** (돌파 매수 슬리피지 {x['breakout_slippage']:.1%}, "
+            f"왕복 비용 {x['roundtrip_cost']:.2%})", ""]
+    out += sensitivity(e, label, c, boot)
 
     out += ["### 시장 국면별 RS 구간 (체결 전일 지수가 200일선 위/아래)", ""]
     regime_verdicts = {}

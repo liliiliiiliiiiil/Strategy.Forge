@@ -1,9 +1,10 @@
 """후보 목록 → 자동매수 체결 재현 → 이벤트별 변수·성과 기록.
 
-체결 규칙 (사전 고정, config.yaml events.*):
+체결 규칙 (사전 고정, config.yaml events.* / execution.*). 증권사 조건부 시장가 주문 기준:
   - 트리거 = 후보 등록일(D)의 52주 종가 고가
-  - D+1 ~ D+order_valid_days 안에서 당일 고가 >= 트리거인 첫날 체결
-    시가 > 트리거(갭 상승)면 시가, 아니면 트리거 가격에 체결. 거래정지일(고가 NaN)은 체결 없음
+  - D+1 ~ D+order_valid_days 안에서 당일 고가 >= 트리거인 첫날 체결. 거래정지일(고가 NaN)은 체결 없음
+  - 체결가 = max(시가, 트리거) × (1 + 돌파 매수 슬리피지)
+  - 성과는 N거래일 뒤 종가 기준이고, 왕복 수수료·세금을 수익률에서 뺀다 (매도 슬리피지 없음)
   - 같은 날 여러 등록 건이 체결되면 가장 최근 등록 건을 쓴다
   - 직전 '이벤트' 체결 이후 dedup_days 거래일 안의 재체결은 새 이벤트로 세지 않는다
 
@@ -77,9 +78,9 @@ def simulate(P: dict, cand: pd.DataFrame, trigger: pd.DataFrame, ratio: pd.DataF
             i = fills[j]
             T = trg[i]
             gap = o[j] > T
-            px = o[j] if gap else T
+            px = max(o[j], T)          # 슬리피지 전 기준 체결가. 슬리피지·비용은 apply_costs에서
             rec = {"code": code, "reg_date": dates[i], "fill_date": dates[j], "trigger": T,
-                   "fill_price": px, "reg_ratio": ratio[code].iat[i],
+                   "fill_ref": px, "reg_ratio": ratio[code].iat[i],
                    "rs": rs[code].iat[j - 1], "gap": bool(gap),
                    "gap_pct": (o[j] / T - 1) if gap else 0.0,
                    "close_above_trigger": bool(c[j] >= T),
@@ -90,13 +91,13 @@ def simulate(P: dict, cand: pd.DataFrame, trigger: pd.DataFrame, ratio: pd.DataF
             rec["rsl_lead_date"] = win_new.index[win_new.to_numpy(bool)][-1] if win_new.any() else pd.NaT
             for hz in H:
                 k = j + hz
-                rec[f"r{hz}"] = c[k] / px - 1 if k < len(dates) and np.isfinite(c[k]) else np.nan
+                rec[f"r{hz}_gross"] = c[k] / px - 1 if k < len(dates) and np.isfinite(c[k]) else np.nan
             k = j + X
             if k < len(dates) and np.isfinite(c[k]):
-                rec["mfe"] = np.nanmax(h[j + 1:k + 1]) / px - 1
-                rec["mae"] = np.nanmin(l[j + 1:k + 1]) / px - 1
+                rec["mfe_gross"] = np.nanmax(h[j + 1:k + 1]) / px - 1
+                rec["mae_gross"] = np.nanmin(l[j + 1:k + 1]) / px - 1
             else:
-                rec["mfe"] = rec["mae"] = np.nan
+                rec["mfe_gross"] = rec["mae_gross"] = np.nan
             k = j + F
             if k < len(dates) and np.isfinite(c[k]):
                 rec["fail"] = bool(np.nanmin(c[j:k + 1]) <= T * (1 - ev["fail_pct"]))
@@ -108,6 +109,22 @@ def simulate(P: dict, cand: pd.DataFrame, trigger: pd.DataFrame, ratio: pd.DataF
                                 else "data_end" if k >= len(dates) else "delisted")
             out.append(rec)
     return pd.DataFrame(out).sort_values(["fill_date", "code"]).reset_index(drop=True)
+
+
+def apply_costs(e: pd.DataFrame, slip: float, cost: float, horizons) -> pd.DataFrame:
+    """슬리피지 전 수익률(*_gross, 기준 체결가 max(시가, 트리거) 대비)에서 실제 성과를 만든다.
+
+    체결가 = 기준 × (1 + slip). r{h} = (1 + gross) / (1 + slip) - 1 - 왕복 비용.
+    MFE/MAE는 가격 경로라 비용은 빼지 않고 체결가만 슬리피지로 옮긴다.
+    돌파 실패(트리거 대비 종가)는 체결가와 무관해 바뀌지 않는다.
+    """
+    e = e.copy()
+    e["fill_price"] = e["fill_ref"] * (1 + slip)
+    for hz in horizons:
+        e[f"r{hz}"] = (1 + e[f"r{hz}_gross"]) / (1 + slip) - 1 - cost
+    for k in ("mfe", "mae"):
+        e[k] = (1 + e[f"{k}_gross"]) / (1 + slip) - 1
+    return e
 
 
 def _regime(idx_close: pd.Series, n: int) -> pd.Series:
@@ -191,6 +208,8 @@ def main():
     od = out_dir()
     for label, fn in (("kr", build_kr), ("us", build_us)):
         events, n_cand = fn(c)
+        x = c["execution"][label]
+        events = apply_costs(events, x["breakout_slippage"], x["roundtrip_cost"], c["events"]["horizons"])
         events.to_csv(od / f"events_{label}.csv", index=False, encoding="utf-8-sig")
         print(f"{label}: 후보 등록 {n_cand:,}건 → 이벤트 {len(events):,}건 "
               f"({events['fill_date'].min():%Y-%m-%d} ~ {events['fill_date'].max():%Y-%m-%d}), "

@@ -44,6 +44,22 @@ events:
   fail_days: 10                  # 돌파 실패 판정 창 (체결일 종가 ~ 10거래일 뒤 종가)
   fail_pct: 0.03                 # 트리거 대비 3% 이상 아래 종가
 
+# ── 체결 가격·비용 (증권사 조건부 시장가 주문 기준) ─────────────
+# 돌파 매수 체결가 = max(시가, 트리거) × (1 + breakout_slippage)
+# 수익률 = N일 뒤 종가 / 체결가 - 1 - roundtrip_cost (수수료·세금 왕복, 슬리피지와 별도)
+# stop_slippage는 손절 매도용 기본값이다. 이번 연구에는 손절 청산이 없어 쓰이지 않는다.
+execution:
+  kr:
+    breakout_slippage: 0.005
+    stop_slippage: 0.003
+    roundtrip_cost: 0.0025
+  us:
+    breakout_slippage: 0.002
+    stop_slippage: 0.002
+    roundtrip_cost: 0.0005
+  # 민감도: 돌파 매수 슬리피지만 바꿔 본다 (결론 판정은 위 기본값으로만)
+  sensitivity_breakout_slippage: [0.0, 0.005, 0.01]
+
 # ── 분석 ────────────────────────────────────────────────────
 analyze:
   rs_bins: [0, 70, 80, 90, 100]          # < 70 / 70~80 / 80~90 / >= 90
