@@ -1,0 +1,37 @@
+name: soxx-fear-greed
+
+on:
+  schedule:
+    - cron: "30 22 * * 1-5"  # UTC 22:30 = 미국 장 마감(16:00 ET) 이후 (서머타임 무관)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  daily:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 의존성 설치
+        run: pip install "pandas>=2.2" "yfinance>=0.2.50"
+
+      - name: Put/Call 수집
+        run: python -m studies.soxx_fear_greed.collect_put_call
+
+      - name: 커밋
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git add studies/soxx_fear_greed/live/put_call.csv
+          if git diff --cached --quiet; then
+            echo "변경 없음"
+          else
+            git commit -m "data(soxx_fear_greed): put/call $(TZ=America/New_York date +%F)"
+            git push
+          fi
