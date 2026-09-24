@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | `studies/rs_breakout` | 52주 신고가 돌파 순간의 RS 점수에 따라 이후 성과가 달라지는가 (20일 고정 보유) | [report.md](studies/rs_breakout/report.md) |
 | `studies/rs_breakout` (2단계) | 청산 규칙(손절·20일선·최대 보유)을 넣으면 RS·진입 방식(A·B·C)에 따라 달라지는가 | [report_exit_rules.md](studies/rs_breakout/report_exit_rules.md) |
+| `studies/soxx_fear_greed` | SOXX용 Fear & Greed 합성 점수(6개 지표)의 극단 구간 이후 수익률이 무조건부와 다른가 → **검증 실패** | [results.md](studies/soxx_fear_greed/docs/results.md) |
 
 ## 필요한 참고 폴더 (읽기 전용)
 
