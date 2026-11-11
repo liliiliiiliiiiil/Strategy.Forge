@@ -19,7 +19,7 @@ rules:
 interp:
   high_lookback: 252           # 1년 = 직전 252거래일 종가
   value_window: 20             # 거래대금 = 직전 20거래일 평균 (당일 제외)
-  dedup_days: 20               # 직전 20거래일 안에 신고가가 없던 첫 돌파만 이벤트
+  dedup_days: 5                # 직전 5거래일 안에 신고가가 없던 첫 돌파만 이벤트 (건수 보정: 20 → 5, criteria.md)
   pullback_window: 20          # 한 달 = 20거래일
   pullback_window_long: 60     # 블로그의 "석 달" 변형
   pullback_ref: prev           # prev: 전일 기준 10일선 가격에 지정가 / same: 당일 10일선 (민감도용)
