@@ -37,9 +37,14 @@ def out_dir() -> Path:
 
 
 # ── 공통 엔진 ───────────────────────────────────────────────
+def unavailable(o, h, halted):
+    """정지 표시를 우선하며 유효한 시가·고가가 없으면 체결 후보에서 제외한다."""
+    return halted | ~np.isfinite(o) | (o <= 0) | ~np.isfinite(h) | (h <= 0)
+
+
 def simulate(P: dict, cand: pd.DataFrame, trigger: pd.DataFrame, ratio: pd.DataFrame,
              rs: pd.DataFrame, rs_line: pd.DataFrame, regime_up: pd.DataFrame,
-             ev: dict, start) -> pd.DataFrame:
+             ev: dict, start, halted=None) -> pd.DataFrame:
     """P: open/high/low/close 패널. rs_line: 종목별 RS 라인. regime_up: 종목별(소속 지수) 전일 기준
     200일선 위 여부. 모든 패널은 같은 index·columns."""
     dates = P["close"].index
@@ -57,6 +62,7 @@ def simulate(P: dict, cand: pd.DataFrame, trigger: pd.DataFrame, ratio: pd.DataF
     cand = cand.loc[:, cand.iloc[start_i:].any()]
     for code in cand.columns:
         o, h, l, c = (P[k][code].to_numpy(float) for k in ("open", "high", "low", "close"))
+        blocked = unavailable(o, h, halted[code].to_numpy(bool) if halted is not None else False)
         trg = trigger[code].to_numpy(float)
         reg_idx = np.flatnonzero(cand[code].to_numpy(bool))
         reg_idx = reg_idx[reg_idx >= start_i]
@@ -65,7 +71,8 @@ def simulate(P: dict, cand: pd.DataFrame, trigger: pd.DataFrame, ratio: pd.DataF
             lo, hi = i + 1, min(i + n_valid, len(dates) - 1)
             if lo > hi:
                 continue
-            hit = np.flatnonzero(h[lo:hi + 1] >= trg[i])
+            window = slice(lo, hi + 1)
+            hit = np.flatnonzero((h[window] >= trg[i]) & ~blocked[window])
             if hit.size == 0:
                 continue
             j = lo + hit[0]
@@ -108,6 +115,13 @@ def simulate(P: dict, cand: pd.DataFrame, trigger: pd.DataFrame, ratio: pd.DataF
             rec["truncated"] = ("" if k < len(dates) and np.isfinite(c[k])
                                 else "data_end" if k >= len(dates) else "delisted")
             out.append(rec)
+    if not out:
+        # 전부 미체결인 기간에도 비용 계산과 CSV 헤더의 스키마를 보존한다.
+        return pd.DataFrame(columns=[
+            "code", "reg_date", "fill_date", "trigger", "fill_ref", "reg_ratio", "rs",
+            "gap", "gap_pct", "close_above_trigger", "regime_up", "rsl_lead", "rsl_lead_date",
+            *(f"r{hz}_gross" for hz in H), "mfe_gross", "mae_gross", "fail", "truncated",
+        ])
     return pd.DataFrame(out).sort_values(["fill_date", "code"]).reset_index(drop=True)
 
 
@@ -201,7 +215,7 @@ def prepare_us(c: dict) -> dict:
 
 def _build(D: dict, ev: dict):
     events = simulate(D["P"], D["cand"], D["trigger"], D["ratio"], D["rs"], D["rs_line"],
-                      D["regime_up"], ev, D["start"])
+                      D["regime_up"], ev, D["start"], halted=D["halted"])
     events.insert(1, "name", D["name_of"](events["code"]))
     events.insert(2, "market", [D["market_of"](d, k) for d, k in zip(events["fill_date"], events["code"])])
     events.insert(3, "tv_rank", [D["uni"].at[d, k] for d, k in zip(events["reg_date"], events["code"])])
@@ -225,6 +239,9 @@ def main():
         x = c["execution"][label]
         events = apply_costs(events, x["breakout_slippage"], x["roundtrip_cost"], c["events"]["horizons"])
         events.to_csv(od / f"events_{label}.csv", index=False, encoding="utf-8-sig")
+        if events.empty:
+            print(f"{label}: 후보 등록 {n_cand:,}건 → 이벤트 0건")
+            continue
         print(f"{label}: 후보 등록 {n_cand:,}건 → 이벤트 {len(events):,}건 "
               f"({events['fill_date'].min():%Y-%m-%d} ~ {events['fill_date'].max():%Y-%m-%d}), "
               f"RS 결측 {events['rs'].isna().sum()}건, 창 부족 {events['truncated'].value_counts().to_dict()}")
