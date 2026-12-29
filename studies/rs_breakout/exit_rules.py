@@ -50,7 +50,7 @@ def _entries(mode: str, i_list, o, h, c, halted, trg, win_end, cfg) -> dict:
             continue
         T = trg[i]
         if mode in ("A", "B"):
-            hit = np.flatnonzero(h[lo:hi + 1] >= T)          # 정지일 고가 NaN → False
+            hit = np.flatnonzero((h[lo:hi + 1] >= T) & ~halted[lo:hi + 1])
             if hit.size == 0:
                 continue
             j = lo + hit[0]
@@ -122,7 +122,7 @@ def simulate(D: dict, mode: str, x: dict, er: dict, ma: pd.DataFrame) -> pd.Data
     rows = []
     for code in cand.columns:
         o, h, l, c = (P[k][code].to_numpy(float) for k in ("open", "high", "low", "close"))
-        halted = halted_p[code].to_numpy(bool) | ~np.isfinite(h) | ~np.isfinite(o)
+        halted = E.unavailable(o, h, halted_p[code].to_numpy(bool))
         fin = np.flatnonzero(np.isfinite(c))
         if fin.size == 0:
             continue
@@ -163,7 +163,11 @@ def simulate(D: dict, mode: str, x: dict, er: dict, ma: pd.DataFrame) -> pd.Data
             rows.append(rec)
     df = pd.DataFrame(rows)
     if df.empty:
-        return df
+        return pd.DataFrame(columns=[
+            "code", "name", "market", "mode", "reg_date", "ref_date", "entry_date", "exit_date",
+            "trigger", "entry_px", "entry_vs_trigger", "stop_px", "exit_px", "reason", "hold_days",
+            "gap", "ambiguous_fill_day", "rs", "regime_up", "reg_ratio", "ret_gross", "ret", "recovered",
+        ])
     df.insert(1, "name", D["name_of"](df["code"]).to_numpy())
     df.insert(2, "market", [D["market_of"](d, k) for d, k in zip(df["entry_date"], df["code"])])
     return df.sort_values(["entry_date", "code"]).reset_index(drop=True)
@@ -205,6 +209,9 @@ def main():
     for label in ("kr", "us"):
         t = run_market(label, c)
         t.to_csv(od / f"exit_trades_{label}.csv", index=False, encoding="utf-8-sig")
+        if t.empty:
+            print(label, "체결 0건")
+            continue
         g = t[t["cost"] == "after"].groupby("mode")
         print(label, g.size().to_dict(), g["ret"].mean().round(4).to_dict(),
               t[t["cost"] == "after"].groupby(["mode", "reason"]).size().unstack(fill_value=0).to_dict("index"))
